@@ -63,6 +63,20 @@ class AdBlockManager(private val updater: FilterListUpdater) {
     @Volatile
     private var networkFilters: List<UblockFilter.Network> = emptyList()
 
+    /**
+     * Domain-anchored filters indexed by host. The downloaded lists carry
+     * ~170k lines; scanning all of them on every network request made ordinary
+     * pages crawl. Only the filters for the request's host suffix are checked,
+     * plus the much smaller generic substring list.
+     */
+    private class NetworkIndex(
+        val byDomain: Map<String, List<UblockFilter.Network>>,
+        val generic: List<UblockFilter.Network>,
+    )
+
+    @Volatile
+    private var networkIndex = NetworkIndex(emptyMap(), emptyList())
+
     @Volatile
     private var cosmeticFilters: List<UblockFilter.Cosmetic> = emptyList()
 
@@ -82,7 +96,7 @@ class AdBlockManager(private val updater: FilterListUpdater) {
         val lines = updater.loadBundled()
         if (lines.isEmpty()) return
         val parsed = lines.mapNotNull { FilterParser.parseLine(it) }
-        networkFilters = parsed.filterIsInstance<UblockFilter.Network>()
+        setNetworkFilters(parsed.filterIsInstance<UblockFilter.Network>())
         cosmeticFilters = parsed.filterIsInstance<UblockFilter.Cosmetic>()
         scriptletFilters = parsed.filterIsInstance<UblockFilter.ScriptletFilter>()
         ready = true
@@ -92,11 +106,40 @@ class AdBlockManager(private val updater: FilterListUpdater) {
         val lines = updater.loadCached()
         if (lines.isNotEmpty()) {
             val parsed = lines.mapNotNull { FilterParser.parseLine(it) }
-            networkFilters = networkFilters + parsed.filterIsInstance<UblockFilter.Network>()
+            setNetworkFilters(networkFilters + parsed.filterIsInstance<UblockFilter.Network>())
             cosmeticFilters = cosmeticFilters + parsed.filterIsInstance<UblockFilter.Cosmetic>()
             scriptletFilters = scriptletFilters + parsed.filterIsInstance<UblockFilter.ScriptletFilter>()
         }
         ready = true
+    }
+
+    private fun setNetworkFilters(filters: List<UblockFilter.Network>) {
+        networkFilters = filters
+        val byDomain = HashMap<String, MutableList<UblockFilter.Network>>()
+        val generic = ArrayList<UblockFilter.Network>()
+        for (f in filters) {
+            val domainKey = hostAnchoredDomain(f.pattern)
+            if (domainKey != null) {
+                byDomain.getOrPut(domainKey) { ArrayList() }.add(f)
+            } else {
+                generic.add(f)
+            }
+        }
+        networkIndex = NetworkIndex(byDomain, generic)
+    }
+
+    /**
+     * The host part of a plain `||host` filter, or null for path/prefix rules
+     * that have to stay in the generic substring list.
+     */
+    private fun hostAnchoredDomain(pattern: String): String? {
+        if (!pattern.startsWith("||")) return null
+        val rest = pattern.removePrefix("||").lowercase()
+        if (rest.isEmpty()) return null
+        for (c in rest) {
+            if (c == '/' || c == '*' || c == '^' || c == '|') return null
+        }
+        return rest
     }
 
     suspend fun downloadAndLoad() {
@@ -126,13 +169,39 @@ class AdBlockManager(private val updater: FilterListUpdater) {
 
     fun shouldBlock(url: String): Boolean {
         if (ready) {
-            val host = try { java.net.URI(url).host } catch (_: Exception) { return false }
-            if (host == null || isContentHost(host)) return false
+            val uri = try { java.net.URI(url) } catch (_: Exception) { return false }
+            val host = uri.host?.lowercase() ?: return false
+            if (isContentHost(host)) return false
+            val index = networkIndex
             var blocked = false
-            for (f in networkFilters) {
-                if (FilterParser.filterMatches(f, url, host)) {
-                    if (f.isException) return false
-                    blocked = true
+
+            val generic = scan(index.generic, url, host)
+            if (generic < 0) return false
+            if (generic > 0) blocked = true
+
+            var suffix = host
+            while (true) {
+                index.byDomain[suffix]?.let { bucket ->
+                    val r = scan(bucket, url, host)
+                    if (r < 0) return false
+                    if (r > 0) blocked = true
+                }
+                val dot = suffix.indexOf('.')
+                if (dot < 0) break
+                suffix = suffix.substring(dot + 1)
+            }
+            // Keep the legacy `/domain/` path check for host-style rules.
+            val path = uri.path
+            if (!path.isNullOrBlank()) {
+                for (segment in path.split('/')) {
+                    if (segment.isEmpty()) continue
+                    val key = segment.lowercase()
+                    if (key == host) continue
+                    index.byDomain[key]?.let { bucket ->
+                        val r = scan(bucket, url, host)
+                        if (r < 0) return false
+                        if (r > 0) blocked = true
+                    }
                 }
             }
             return blocked
@@ -143,6 +212,21 @@ class AdBlockManager(private val updater: FilterListUpdater) {
         if (isContentHost(host)) return false
         if (blockedHosts.any { host.endsWith(it) }) return true
         return blockedUrlSubstrings.any { url.contains(it, ignoreCase = true) }
+    }
+
+    /** 1 = block match, -1 = exception match, 0 = no match. */
+    private fun scan(
+        filters: List<UblockFilter.Network>,
+        url: String,
+        host: String,
+    ): Int {
+        var matched = 0
+        for (f in filters) {
+            if (!FilterParser.filterMatches(f, url, host)) continue
+            if (f.isException) return -1
+            matched = 1
+        }
+        return matched
     }
 
     /**

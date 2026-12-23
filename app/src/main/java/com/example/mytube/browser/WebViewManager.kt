@@ -56,6 +56,43 @@ class WebViewManager {
     var animeWebView: WebView? = null
         private set
 
+    // In-app link overlay: a separate WebView shown over the page so a clicked
+    // link never navigates the video/home tab away.
+    private val _overlayWebView = mutableStateOf<WebView?>(null)
+    val overlayWebView: WebView? get() = _overlayWebView.value
+
+    val isOverlayVisible: Boolean get() = _overlayWebView.value != null
+
+    private val _overlayTitle = mutableStateOf("")
+    var overlayTitle: String
+        get() = _overlayTitle.value
+        private set(value) { _overlayTitle.value = value }
+
+    private val _overlayUrl = mutableStateOf("")
+    var overlayUrl: String
+        get() = _overlayUrl.value
+        private set(value) { _overlayUrl.value = value }
+
+    private val _overlayLoading = mutableStateOf(false)
+    var overlayLoading: Boolean
+        get() = _overlayLoading.value
+        private set(value) { _overlayLoading.value = value }
+
+    private val _overlayProgress = mutableStateOf(0)
+    var overlayProgress: Int
+        get() = _overlayProgress.value
+        private set(value) { _overlayProgress.value = value }
+
+    private val _overlayCanGoBack = mutableStateOf(false)
+    var overlayCanGoBack: Boolean
+        get() = _overlayCanGoBack.value
+        private set(value) { _overlayCanGoBack.value = value }
+
+    private val _overlayCanGoForward = mutableStateOf(false)
+    var overlayCanGoForward: Boolean
+        get() = _overlayCanGoForward.value
+        private set(value) { _overlayCanGoForward.value = value }
+
     // First URL to load when each WebView is created (resume support).
     // Consumed once the WebView is created.
     var pendingYoutubeUrl: String? = null
@@ -64,6 +101,12 @@ class WebViewManager {
     var pendingAnimeUrl: String? = null
 
     private val profiles = mutableMapOf<BrowserMode, Profile>()
+
+    /** Per-WebView deadline for following server redirects after a clicked link. */
+    private val clickRedirectUntil = mutableMapOf<WebView, Long>()
+
+    /** Target carried by a clicked YouTube /redirect page and its deadline, per WebView. */
+    private val clickedRedirectTarget = mutableMapOf<WebView, Pair<String, Long>>()
 
     private val _activeMode = mutableStateOf(BrowserMode.YOUTUBE)
     var activeMode: BrowserMode
@@ -328,15 +371,14 @@ class WebViewManager {
                 builtInZoomControls = false
                 setSupportZoom(false)
                 mediaPlaybackRequiresUserGesture = false
-                userAgentString = WebSettings.getDefaultUserAgent(wv.context)
-                    .replace("; wv", "")
+                userAgentString = browserUserAgent(wv.context)
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                if (!mode.isYoutubeFamily) {
-                    // Kill popups/popunders: no automatic windows, and new-window
-                    // requests are rejected in onCreateWindow below.
-                    javaScriptCanOpenWindowsAutomatically = false
-                    setSupportMultipleWindows(true)
-                }
+                // No popup windows: target="_blank" and window.open become
+                // same-WebView navigations, gated centrally in
+                // shouldOverrideUrlLoading. onCreateWindow below stays a
+                // defensive rejection.
+                javaScriptCanOpenWindowsAutomatically = false
+                setSupportMultipleWindows(false)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     isAlgorithmicDarkeningAllowed = false
                 }
@@ -352,22 +394,12 @@ class WebViewManager {
             addJavascriptInterface(PlaybackBridge(), "Android")
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    val url = request.url.toString()
-                    if (mode.isYoutubeFamily) {
-                        if (NavigationBlocker.shouldAllowNavigation(url, allowAll = false)) {
-                            return false
-                        }
-                        onNavigationBlocked?.invoke(url)
-                        return true
-                    }
-                    // Movies/anime mirrors rotate across hosts, so allow in-site
-                    // and known provider navigation but cancel ad/tracker targets.
-                    val pageHost = runCatching { java.net.URI(view.url ?: "") }.getOrNull()?.host
-                    if (shouldBlockNavigation?.invoke(url, pageHost) == true) {
-                        onNavigationBlocked?.invoke(url)
-                        return true
-                    }
-                    return false
+                    return interceptNavigation(
+                        view = view,
+                        request = request,
+                        youtubeFamily = mode.isYoutubeFamily,
+                        openOverlay = true
+                    )
                 }
 
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -397,6 +429,12 @@ class WebViewManager {
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     super.onPageFinished(view, url)
+                    clickRedirectUntil.remove(view)
+                    if (url != null &&
+                        NavigationPolicy.youtubeRedirectTarget(url) == null
+                    ) {
+                        clickedRedirectTarget.remove(view)
+                    }
                     if (url != null) _currentUrl.value = url
                     if (url != null && redirectIfDeadMirror(view, mode, url)) return
                     _isLoading.value = false
@@ -446,7 +484,8 @@ class WebViewManager {
                     isUserGesture: Boolean,
                     resultMsg: Message
                 ): Boolean {
-                    // Reject every popup/new-window request on non-YouTube tabs.
+                    // Defensive: multiple windows are disabled, so this should
+                    // not be reached. Never create a popup WebView.
                     return false
                 }
             }
@@ -474,6 +513,259 @@ class WebViewManager {
             onCustomViewHidden?.invoke()
         }
     }
+
+    /**
+     * Central navigation gate for a main tab and for the link overlay.
+     *
+     * @return true when the WebView must not load the request (blocked, or
+     * handled by the overlay / an unwrapped redirector).
+     */
+    private fun interceptNavigation(
+        view: WebView,
+        request: WebResourceRequest,
+        youtubeFamily: Boolean,
+        openOverlay: Boolean
+    ): Boolean {
+        if (!request.isForMainFrame) return false
+        val url = request.url.toString()
+        val now = SystemClock.uptimeMillis()
+        val redirectActive = (clickRedirectUntil[view] ?: 0L) > now
+        val pageHost = NavigationPolicy.hostOf(view.url)
+        val requestRedirectTarget = NavigationPolicy.youtubeRedirectTarget(url)
+        val effectiveUrl = requestRedirectTarget ?: url
+        val internal = NavigationPolicy.isInternalTarget(effectiveUrl, view.url, youtubeFamily)
+        val blockedByFilter = !internal &&
+            shouldBlockNavigation?.invoke(effectiveUrl, pageHost) == true
+        val storedTarget = clickedRedirectTarget[view]
+            ?.takeIf { it.second > now }
+            ?.first
+        val targetMatches = storedTarget != null &&
+            NavigationPolicy.matchesRedirectTarget(url, storedTarget)
+        val decision = NavigationPolicy.decide(
+            requestUrl = url,
+            currentPageUrl = view.url,
+            youtubeFamily = youtubeFamily,
+            hasGesture = request.hasGesture(),
+            isRedirect = request.isRedirect(),
+            clickRedirectActive = redirectActive,
+            clickedRedirectTargetMatches = targetMatches,
+            blockedByFilter = blockedByFilter
+        )
+        if (decision == NavigationDecision.BLOCK) {
+            onNavigationBlocked?.invoke(url)
+            return true
+        }
+        val youtubeRedirectorClick = requestRedirectTarget != null &&
+            NavigationPolicy.isYoutubeHost(pageHost)
+        val clickInitiated = request.hasGesture() || redirectActive ||
+            targetMatches || youtubeRedirectorClick
+        if (!internal) {
+            if (!clickInitiated) {
+                onNavigationBlocked?.invoke(url)
+                return true
+            }
+            if (openOverlay) {
+                clickRedirectUntil.remove(view)
+                clickedRedirectTarget.remove(view)
+                openLinkOverlay(effectiveUrl, view.context)
+                return true
+            }
+        }
+        if (request.hasGesture()) {
+            clickRedirectUntil[view] = now + NavigationPolicy.CLICK_REDIRECT_WINDOW_MS
+        }
+        if (requestRedirectTarget != null && clickInitiated) {
+            clickedRedirectTarget[view] =
+                requestRedirectTarget to (now + NavigationPolicy.CLICK_REDIRECT_WINDOW_MS)
+            clickRedirectUntil[view] = now + NavigationPolicy.CLICK_REDIRECT_WINDOW_MS
+        }
+        if (targetMatches) {
+            clickedRedirectTarget.remove(view)
+            clickRedirectUntil[view] = now + NavigationPolicy.CLICK_REDIRECT_WINDOW_MS
+        }
+        // Skip YouTube's warning/redirect page; the clicked target is already
+        // unwrapped and checked above.
+        if (requestRedirectTarget != null && effectiveUrl != url) {
+            view.loadUrl(effectiveUrl)
+            return true
+        }
+        return false
+    }
+
+    private fun openLinkOverlay(url: String, context: Context) {
+        val previous = _overlayWebView.value
+        if (previous != null) {
+            previous.stopLoading()
+            clickRedirectUntil.remove(previous)
+            clickedRedirectTarget.remove(previous)
+        }
+        val wv = MediaWebView(context)
+        configureOverlayWebView(wv)
+        _overlayTitle.value = ""
+        _overlayUrl.value = url
+        _overlayLoading.value = true
+        _overlayProgress.value = 0
+        _overlayCanGoBack.value = false
+        _overlayCanGoForward.value = false
+        _overlayWebView.value = wv
+        // The overlay is only opened from a clicked link, so an immediate
+        // server-side redirect of that destination (shorteners, http->https
+        // across hosts) belongs to the same click.
+        clickRedirectUntil[wv] =
+            SystemClock.uptimeMillis() + NavigationPolicy.CLICK_REDIRECT_WINDOW_MS
+        wv.loadUrl(url)
+    }
+
+    fun closeLinkOverlay() {
+        val wv = _overlayWebView.value ?: return
+        wv.stopLoading()
+        clickRedirectUntil.remove(wv)
+        clickedRedirectTarget.remove(wv)
+        _overlayWebView.value = null
+        _overlayTitle.value = ""
+        _overlayUrl.value = ""
+        _overlayLoading.value = false
+        _overlayProgress.value = 0
+        _overlayCanGoBack.value = false
+        _overlayCanGoForward.value = false
+    }
+
+    fun overlayGoBack(): Boolean {
+        val wv = overlayWebView ?: return false
+        if (!wv.canGoBack()) return false
+        wv.goBack()
+        return true
+    }
+
+    fun overlayGoForward(): Boolean {
+        val wv = overlayWebView ?: return false
+        if (!wv.canGoForward()) return false
+        wv.goForward()
+        return true
+    }
+
+    private fun configureOverlayWebView(wv: WebView) {
+        val docStartScript = runCatching {
+            documentStartScriptProvider?.invoke(BrowserMode.YOUTUBE)
+                ?: UblockScriptlets.getDocumentStartJs()
+        }.getOrElse { UblockScriptlets.getDocumentStartJs() }
+        var docStartSupported = false
+        wv.apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                @Suppress("DEPRECATION")
+                databaseEnabled = true
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                builtInZoomControls = true
+                displayZoomControls = false
+                setSupportZoom(true)
+                mediaPlaybackRequiresUserGesture = false
+                userAgentString = browserUserAgent(wv.context)
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                javaScriptCanOpenWindowsAutomatically = false
+                setSupportMultipleWindows(false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    isAlgorithmicDarkeningAllowed = false
+                }
+            }
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    return interceptNavigation(
+                        view = view,
+                        request = request,
+                        youtubeFamily = false,
+                        openOverlay = false
+                    )
+                }
+
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    val url = request.url.toString()
+                    if (networkBlocker?.invoke(url) == true) {
+                        return WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                    }
+                    blockAdDomain(url)?.let { return it }
+                    return shouldIntercept?.invoke(url)
+                }
+
+                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    if (url != null) _overlayUrl.value = url
+                    _overlayLoading.value = true
+                    _overlayProgress.value = 0
+                    updateOverlayHistory(view)
+                    if (!docStartSupported) {
+                        runCatching { view.evaluateJavascript(docStartScript, null) }
+                    }
+                }
+
+                override fun onPageFinished(view: WebView, url: String?) {
+                    super.onPageFinished(view, url)
+                    clickRedirectUntil.remove(view)
+                    if (url != null && NavigationPolicy.youtubeRedirectTarget(url) == null) {
+                        clickedRedirectTarget.remove(view)
+                    }
+                    if (url != null) _overlayUrl.value = url
+                    _overlayLoading.value = false
+                    updateOverlayHistory(view)
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    if (url != null) _overlayUrl.value = url
+                    updateOverlayHistory(view)
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView, newProgress: Int) {
+                    _overlayProgress.value = newProgress
+                }
+
+                override fun onReceivedTitle(view: WebView, title: String?) {
+                    _overlayTitle.value = title.orEmpty()
+                }
+
+                override fun onCreateWindow(
+                    view: WebView,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message
+                ): Boolean = false
+            }
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                WebViewCompat.addDocumentStartJavaScript(wv, docStartScript, setOf("*"))
+                docStartSupported = true
+            } catch (e: Exception) {
+                Log.w(TAG, "overlay addDocumentStartJavaScript failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun updateOverlayHistory(view: WebView) {
+        _overlayCanGoBack.value = view.canGoBack()
+        _overlayCanGoForward.value = view.canGoForward()
+    }
+
+    /**
+     * Looks like plain Chrome mobile to sites: the WebView markers (`; wv` and
+     * the old `Version/4.0` token) make sites treat this as an embedded/bot
+     * browser and serve stripped-down, held-back pages.
+     */
+    private fun browserUserAgent(context: Context): String =
+        WebSettings.getDefaultUserAgent(context)
+            .replace("; wv", "")
+            .replace("Version/4.0 ", "")
 
     companion object {
         private const val TAG = "WebViewManager"
@@ -911,6 +1203,15 @@ class WebViewManager {
     }
 
     fun destroy() {
+        clickRedirectUntil.clear()
+        clickedRedirectTarget.clear()
+        _overlayWebView.value?.let { wv ->
+            runCatching {
+                wv.stopLoading()
+                wv.destroy()
+            }
+        }
+        _overlayWebView.value = null
         listOf(webView, musicWebView, moviesWebView, animeWebView).forEach { wv ->
             wv?.apply {
                 stopLoading()

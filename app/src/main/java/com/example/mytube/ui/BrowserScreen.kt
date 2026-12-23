@@ -297,6 +297,13 @@ if (fullscreenActive && !fullscreenController.isNativeFullscreen && !isInPipMode
                 onCancelTimer = { viewModel.setSleepTimer(0) }
             )
         }
+
+        if (mgr.isOverlayVisible) {
+            LinkOverlay(
+                webViewManager = mgr,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 

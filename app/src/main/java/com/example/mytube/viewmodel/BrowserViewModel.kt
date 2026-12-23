@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.mytube.MyTubeApplication
 import com.example.mytube.browser.BrowserMode
+import com.example.mytube.browser.NavigationPolicy
 import com.example.mytube.browser.RotateFullscreenMode
 import com.example.mytube.browser.SourceUrlPolicy
 import com.example.mytube.browser.isYoutubeFamily
@@ -87,6 +88,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun animeHome(): String =
         SourceUrlPolicy.resolveHome(animeUserUrl, animeRemoteHome, Constants.ANIME_HOME)
+
+    private fun isTabSiteUrl(mode: BrowserMode, url: String): Boolean {
+        val host = NavigationPolicy.hostOf(url) ?: return false
+        return when (mode) {
+            BrowserMode.YOUTUBE, BrowserMode.MUSIC ->
+                NavigationPolicy.isYoutubeHost(host)
+            BrowserMode.MOVIES ->
+                NavigationPolicy.isSameSite(host, NavigationPolicy.hostOf(moviesHome()))
+            BrowserMode.ANIME ->
+                NavigationPolicy.isSameSite(host, NavigationPolicy.hostOf(animeHome()))
+        }
+    }
 
     val bgPlaybackEnabled = prefsManager.backgroundPlayback.stateIn(
         viewModelScope, SharingStarted.Eagerly, true
@@ -229,22 +242,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             injectCosmeticCss(url)
         }
         webViewManager.onPersistablePage = { mode, url ->
-            when (mode) {
-                BrowserMode.YOUTUBE -> {
-                    ytLastUrlCache = url
-                    viewModelScope.launch { prefsManager.setYoutubeLastUrl(url) }
-                }
-                BrowserMode.MUSIC -> {
-                    musicLastUrlCache = url
-                    viewModelScope.launch { prefsManager.setYoutubeMusicLastUrl(url) }
-                }
-                BrowserMode.MOVIES -> {
-                    moviesLastUrlCache = url
-                    viewModelScope.launch { prefsManager.setMoviesLastUrl(url) }
-                }
-                BrowserMode.ANIME -> {
-                    animeLastUrlCache = url
-                    viewModelScope.launch { prefsManager.setAnimeLastUrl(url) }
+            // An external link clicked inside a tab must not replace the tab's
+            // saved video/home URL: Back still returns to the video, and the
+            // next start resumes the tab's own site.
+            if (isTabSiteUrl(mode, url)) {
+                when (mode) {
+                    BrowserMode.YOUTUBE -> {
+                        ytLastUrlCache = url
+                        viewModelScope.launch { prefsManager.setYoutubeLastUrl(url) }
+                    }
+                    BrowserMode.MUSIC -> {
+                        musicLastUrlCache = url
+                        viewModelScope.launch { prefsManager.setYoutubeMusicLastUrl(url) }
+                    }
+                    BrowserMode.MOVIES -> {
+                        moviesLastUrlCache = url
+                        viewModelScope.launch { prefsManager.setMoviesLastUrl(url) }
+                    }
+                    BrowserMode.ANIME -> {
+                        animeLastUrlCache = url
+                        viewModelScope.launch { prefsManager.setAnimeLastUrl(url) }
+                    }
                 }
             }
         }

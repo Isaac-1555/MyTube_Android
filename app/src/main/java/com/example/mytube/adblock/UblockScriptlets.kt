@@ -50,9 +50,23 @@ object UblockScriptlets {
         val keys = AD_KEYS.joinToString(",") { "'$it'" }
         return """
 (function(){
+if(!location.hostname.includes('youtube.com')){
+try{window.open=function(){return null;};}catch(e){}
+try{
+if(!window.__mytube_link_guard){
+window.__mytube_link_guard=true;
+function hostOf(u){try{return new URL(u,location.href).hostname.toLowerCase();}catch(e){return '';}}
+function sameSite(h){try{var s=location.hostname.toLowerCase();return h===s||h.endsWith('.'+s)||s.endsWith('.'+h);}catch(e){return true;}}
+function anchor(e){var t=e.target;while(t&&t!==document){if(t.tagName==='A')return t;t=t.parentElement;}return null;}
+function demote(e){try{var a=anchor(e);if(!a||!a.getAttribute)return;var tg=a.getAttribute('target');if(tg!=='_blank')return;var h=hostOf(a.href);if(!sameSite(h)){a.setAttribute('target','_self');}}catch(err){}}
+document.addEventListener('mousedown',demote,true);
+document.addEventListener('click',demote,true);
+}
+}catch(e){}
+return;
+}
 if(window.__yt_adblock)return;
 window.__yt_adblock=true;
-if(!location.hostname.includes('youtube.com'))return;
 var AD_KEYS=[$keys];
 try{window.yt=window.yt||{};window.yt.config_=window.yt.config_||{};window.yt.config_.ADS_ENABLED=false;}catch(e){}
 try{window.ytplayer=window.ytplayer||{};window.ytplayer.config=window.ytplayer.config||{};window.ytplayer.config.args=window.ytplayer.config.args||{};window.ytplayer.config.args.ad_easy_enabled=false;}catch(e){}

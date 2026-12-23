@@ -47,6 +47,7 @@
 
 - **Four tabs in one app** — YouTube, YouTube Music, Movies and Anime.
 - **Isolated profiles** — Movies and Anime run in separate WebView profiles, so their cookies/storage never mix with YouTube.
+- **In-app link browser** — links clicked in videos and pages open in an overlay browser with Close, Back and Next, leaving the video page playing underneath. Popups, automatic redirects and ad/tracker targets stay blocked.
 - **Ad blocking** — hosts-based blocking plus uBlock-style scriptlets, with a filter list that updates itself.
 - **Background playback** — foreground media service keeps audio running when the screen is off or the app is backgrounded.
 - **Rich media controls** — play/pause, real previous/next, stop and artwork-driven tint in the notification and on the lock screen (Android 13+).
@@ -58,6 +59,16 @@
 - **Edge-swipe navigation** — swipe from the left edge to go back, right edge to go forward.
 - **Auto-hide bottom bar** — the bar fades away after 5s of inactivity and returns on touch.
 - **Configurable sources** — if a Movies/Anime mirror rotates or goes down, paste a new home URL in Settings; the tab moves there at once.
+
+## What's New in v2.12.0
+
+Tapped links now open in an in-app browser overlay while the video page stays alive underneath.
+
+- **Links open in-app** — external links in video descriptions and pages open in a full-screen overlay WebView instead of being blocked or replacing the video page. Close returns to the video; Back and Next walk the overlay's history; the system Back button steps through history and closes the overlay at the start.
+- **Popups stay blocked** — popup windows are never created. `window.open` is neutralised on external sites, `target="_blank"` stays in the overlay, automatic redirects and non-web schemes are stopped, and ad/tracker destinations remain filtered. Clicked YouTube `/redirect` links are unwrapped straight to their checked destination.
+- **Video keeps playing** — the main tab's WebView is left untouched behind the overlay, so playback continues while you browse.
+- **Faster external pages** — downloaded ad-block rules (~170k lines) are now indexed by domain instead of scanned on every request, so ordinary pages load dramatically faster.
+- **Full-site rendering** — the WebView's `Version/4.0` and `; wv` user-agent markers are stripped so sites treat the app as normal mobile Chrome rather than serving held-back or degraded pages. Overlay pages also support pinch-to-zoom.
 
 ## What's New in v2.11.3
 
@@ -143,7 +154,7 @@ Under the hood, rotate-to-fullscreen no longer fakes it: MyTube taps YouTube's o
 
 Grab the latest signed APK from the **[Releases page](https://github.com/Isaac-1555/MyTube_Android/releases/latest)**.
 
-Direct download: **[MyTube-v2.11.3-release.apk](https://github.com/Isaac-1555/MyTube_Android/releases/download/v2.11.3/MyTube-v2.11.3-release.apk)**
+Direct download: **[MyTube-v2.12.0-release.apk](https://github.com/Isaac-1555/MyTube_Android/releases/download/v2.12.0/MyTube-v2.12.0-release.apk)**
 
 ### Install on Android
 
@@ -156,7 +167,7 @@ Direct download: **[MyTube-v2.11.3-release.apk](https://github.com/Isaac-1555/My
 ### Install with ADB
 
 ```bash
-adb install MyTube-v2.11.3-release.apk
+adb install MyTube-v2.12.0-release.apk
 ```
 
 ### Requirements
@@ -167,7 +178,7 @@ adb install MyTube-v2.11.3-release.apk
 ### Verify the download (optional)
 
 ```bash
-apksigner verify --print-certs MyTube-v2.11.3-release.apk
+apksigner verify --print-certs MyTube-v2.12.0-release.apk
 ```
 
 The release is signed with APK Signature Scheme v2. Certificate SHA-256:
@@ -196,6 +207,7 @@ The bottom bar is the only chrome the app draws — everything above it is the r
 
 - **Go back / forward** — swipe in from the left or right edge of the screen.
 - **Exit** — swiping back from your first page shows an *Exit MyTube?* dialog.
+- **In-app links** — tapped links open in an overlay browser with Close, Back and Next; the video page stays playing underneath and Close returns to it.
 - **Fullscreen** — with a YouTube video playing, rotate the phone to fill the screen in landscape. Rotate back to leave, or use the corner **✕** / the back button.
 - **Picture-in-Picture** — leave the app to enter PiP (enable **Auto PiP** in Settings), or use the system gesture.
 - **Bottom bar** — hides after 5 seconds when **Auto-hide Bottom Bar** is enabled; tap anywhere to bring it back.
@@ -256,6 +268,16 @@ Then build:
 `keystore.properties`, `*.jks` and `*.keystore` are git-ignored — never commit your signing keys.
 
 ## Changelog
+
+### v2.12.0 — 2026-12-23
+
+- Feature: in-app link overlay browser with Close, Back and Next. External links clicked in videos/pages open in a separate overlay WebView while the main tab stays on the video page; system Back steps through overlay history then closes it
+- Feature: popup protection for the overlay and main tabs. Multiple windows are disabled everywhere, `window.open` is neutralised on non-YouTube sites, `target="_blank"` loads in the same WebView, and `onCreateWindow` always rejects
+- Fix: external links clicked in YouTube descriptions now open instead of being blocked; clicked YouTube `/redirect?q=` links are unwrapped to their destination, and automatic navigation through the redirector is blocked
+- Fix: external link visits no longer overwrite a tab's saved resume URL
+- Perf: ad-block network filters are indexed by domain instead of linearly scanning the full ~170k-rule list on every request; external pages load much faster
+- Fix: strip both `; wv` and `Version/4.0` from the WebView user agent so sites serve full mobile pages instead of degraded/embedded variants
+- Browser: overlay pages support pinch-to-zoom, and ad/tracker subresource filtering applies inside the overlay
 
 ### v2.11.3 — 2026-11-19
 

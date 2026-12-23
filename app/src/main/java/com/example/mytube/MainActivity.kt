@@ -95,6 +95,12 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 when {
+                    // The link overlay owns Back first: step through its own
+                    // history, and close it when it has nowhere left to go.
+                    browserViewModel.webViewManager.isOverlayVisible -> {
+                        val manager = browserViewModel.webViewManager
+                        if (!manager.overlayGoBack()) manager.closeLinkOverlay()
+                    }
                     // Fullscreen first. Without this branch there is no way out of a
                     // forced-landscape video except rotating the phone.
                     fullscreenController.isFullscreenActive -> fullscreenController.exitByUser()

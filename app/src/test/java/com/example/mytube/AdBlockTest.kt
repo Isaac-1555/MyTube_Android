@@ -91,6 +91,17 @@ class UblockScriptletsTest {
     }
 
     @Test
+    fun documentStartScriptGuardsPopupsOnExternalHosts() {
+        val js = UblockScriptlets.getDocumentStartJs("")
+        // The guard runs for every non-YouTube host, including sites opened
+        // inside a YouTube tab. YouTube itself keeps window.open so its own
+        // link handler can hand the click to native navigation.
+        assertTrue(js.contains("if(!location.hostname.includes('youtube.com')){"))
+        assertTrue(js.contains("window.open=function(){return null;}"))
+        assertTrue(js.contains("__mytube_link_guard"))
+    }
+
+    @Test
     fun documentStartScriptEmbedsCss() {
         val js = UblockScriptlets.getDocumentStartJs("ytd-ad-slot-renderer{display:none}")
         assertTrue(js.contains("ytd-ad-slot-renderer{display:none}"))
