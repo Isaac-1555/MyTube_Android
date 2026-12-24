@@ -1689,29 +1689,50 @@
      * pauses.
      */
     /**
-     * Whether the pause comes from the person watching.
+     * How long after a real tap the player may handle the pause/play it
+     * triggered itself.
      *
-     * A tap in the PiP window gives the page a transient user activation, and
-     * that is what tells the player's own pause apart from the pause the
-     * player makes by itself.
+     * The player pauses the video again about half a second after anything
+     * plays it in PiP. A transient user activation stays on for seconds, which
+     * let that self-pause through and restarted the play/pause fight - and
+     * left the loading spinner running. This window covers the tap's own
+     * synchronous player transitions and expires before the self-pause.
      */
-    function userAskedForIt() {
-        try {
-            return !!(navigator.userActivation && navigator.userActivation.isActive);
-        } catch (e) {
-            return false;
+    var PIP_USER_ACTION_WINDOW_MS = 300;
+    var pipUserActionUntil = 0;
+    var pipInteractionBound = false;
+
+    function bindPipInteraction() {
+        if (pipInteractionBound) return;
+        pipInteractionBound = true;
+        function mark(e) {
+            if (e && e.isTrusted === false) return;
+            if (!window.MyTubePipKeepAliveOn) return;
+            pipUserActionUntil = Date.now() + PIP_USER_ACTION_WINDOW_MS;
         }
+        ['pointerdown', 'touchstart', 'touchend', 'click'].forEach(function(t) {
+            try {
+                window.addEventListener(t, mark, { capture: true, passive: true });
+            } catch (e) {
+                window.addEventListener(t, mark, true);
+            }
+        });
     }
 
     function installPipPauseGuard(on) {
         if (on) {
+            bindPipInteraction();
             if (window.MyTubePipPauseGuard) return;
             try {
                 var proto = HTMLMediaElement.prototype;
                 var orig = proto.pause;
                 proto.pause = function() {
-                    if (window.MyTubePipKeepAliveOn && !window.MyTubeUserPaused && !userAskedForIt()) {
-                        return undefined;
+                    if (window.MyTubePipKeepAliveOn && !window.MyTubeUserPaused) {
+                        if (Date.now() > pipUserActionUntil) return undefined;
+                        // A pause the watcher just asked for in PiP. Keep it:
+                        // the keepalive must not undo it a moment later.
+                        window.MyTubeUserPaused = true;
+                        window.MyTubeAutoResume = false;
                     }
                     return orig.apply(this, arguments);
                 };
@@ -1722,6 +1743,7 @@
                 HTMLMediaElement.prototype.pause = window.MyTubePipPauseGuard;
             } catch (e) {}
             window.MyTubePipPauseGuard = null;
+            pipUserActionUntil = 0;
         }
     }
 
@@ -1774,13 +1796,16 @@
      */
     function onPlayerPause() {
         if (!window.MyTubePipKeepAliveOn) return;
-        if (userAskedForIt()) return;
+        if (window.MyTubeUserPaused) return;
         resumePipVideo();
     }
 
     function bindVideo(v) {
         ['play', 'playing', 'pause', 'ended', 'seeked', 'emptied'].forEach(function(t) {
             v.addEventListener(t, function() { report(true); });
+        });
+        v.addEventListener('play', function() {
+            if (!window.MyTubeAutoResume) window.MyTubeUserPaused = false;
         });
         v.addEventListener('pause', onPlayerPause);
     }
