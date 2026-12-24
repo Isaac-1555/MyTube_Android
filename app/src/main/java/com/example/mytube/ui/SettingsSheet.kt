@@ -26,11 +26,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import android.content.Intent
 import com.example.mytube.browser.RotateFullscreenMode
+import com.example.mytube.util.PlaybackDiagnostics
 import com.example.mytube.viewmodel.SettingsViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -136,6 +139,36 @@ fun SettingsSheet(
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(8.dp))
+            }
+
+            if (PlaybackDiagnostics.enabled) {
+                item {
+                    HorizontalDivider()
+                    Spacer(Modifier.height(8.dp))
+                    Text("Debug: Playback Diagnostics", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Passive debug-only log for rare playback stalls. Share it after the issue occurs.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val context = LocalContext.current
+                    Row {
+                        TextButton(onClick = {
+                            val text = PlaybackDiagnostics.dump()
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "MyTube playback diagnostics")
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(intent, "Share diagnostics"))
+                            }
+                        }) { Text("Share diagnostics") }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { PlaybackDiagnostics.clear() }) { Text("Clear") }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
             }
 
             item { Spacer(Modifier.height(32.dp)) }

@@ -380,6 +380,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         container.scriptManager.loadAndInject({ source, _ ->
             webViewManager.evaluateJs(source)
         }, includeBgPlayback = bgPlaybackEnabled.value)
+        if (com.example.mytube.util.PlaybackDiagnostics.enabled) {
+            container.scriptManager.loadAsset("scripts/playback_probe.js")
+                ?.let { webViewManager.evaluateJs(it) }
+        }
     }
 
     override fun onCleared() {

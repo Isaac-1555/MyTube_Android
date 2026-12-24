@@ -35,6 +35,7 @@ import com.example.mytube.ui.BrowserScreen
 import com.example.mytube.ui.SettingsSheet
 import com.example.mytube.ui.theme.MyTubeTheme
 import com.example.mytube.util.Constants
+import com.example.mytube.util.PlaybackDiagnostics
 import com.example.mytube.viewmodel.BrowserViewModel
 import com.example.mytube.viewmodel.SettingsViewModel
 
@@ -162,6 +163,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (PlaybackDiagnostics.enabled) PlaybackDiagnostics.record("act stop pip=$isInPipMode")
         // Never leave the app pinned to landscape with the bars hidden.
         if (::fullscreenController.isInitialized) fullscreenController.reset()
     }
@@ -169,6 +171,7 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
+        if (PlaybackDiagnostics.enabled) PlaybackDiagnostics.record("act pip=$isInPictureInPictureMode")
         if (!isInPictureInPictureMode) pipRequested = false
         if (isInPictureInPictureMode && ::fullscreenController.isInitialized) {
             fullscreenController.reset()
@@ -214,6 +217,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (PlaybackDiagnostics.enabled) PlaybackDiagnostics.record("act resume pip=$isInPictureInPictureMode")
         mainHandler.removeCallbacks(backgroundModeRunnable)
         // The app is in front again, so it did not end up in a PiP window.
         pipRequested = false
@@ -230,6 +234,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (PlaybackDiagnostics.enabled) {
+            PlaybackDiagnostics.record("act pause pip=$isInPictureInPictureMode pipReq=$pipRequested")
+        }
         // In PiP the WebView is still on screen and still playing. Treating that
         // as "backgrounded" started the background tickers - a 1.5s page poll
         // and a 2s service heartbeat - for a window that was visibly playing.
@@ -256,6 +263,12 @@ class MainActivity : ComponentActivity() {
             return@Runnable
         }
         browserViewModel.playbackManager.setAppInForeground(false)
+        if (PlaybackDiagnostics.enabled) {
+            PlaybackDiagnostics.record(
+                "act background bgEnabled=${browserViewModel.bgPlaybackEnabled.value} " +
+                    "isPlaying=${browserViewModel.playbackManager.isPlaying}"
+            )
+        }
         if (browserViewModel.bgPlaybackEnabled.value && browserViewModel.playbackManager.isPlaying) {
             // The playback is meant to run in the background, and a page the
             // browser considers hidden has its media paused.
@@ -274,6 +287,12 @@ class MainActivity : ComponentActivity() {
             browserViewModel.playbackManager.isPlaying &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !isInPictureInPictureMode
+        if (PlaybackDiagnostics.enabled) {
+            PlaybackDiagnostics.record(
+                "act userLeaveHint wantsPip=$wantsPip autoPip=${settingsViewModel.autoPip.value} " +
+                    "isPlaying=${browserViewModel.playbackManager.isPlaying}"
+            )
+        }
         if (wantsPip) {
             // Landscape fullscreen and PiP both want the window. PiP wins, so tear
             // fullscreen down before handing the surface over.

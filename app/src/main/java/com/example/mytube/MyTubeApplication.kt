@@ -13,6 +13,7 @@ class MyTubeApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        com.example.mytube.util.PlaybackDiagnostics.init(this)
         createNotificationChannel()
     }
 

@@ -253,6 +253,11 @@ class WebViewManager {
         fun onFullscreenCssAudit(audit: String) {
             Log.d(TAG, "chrome: $audit")
         }
+
+        @JavascriptInterface
+        fun onPlaybackDiag(payload: String) {
+            com.example.mytube.util.PlaybackDiagnostics.record("page $payload")
+        }
     }
 
     fun getOrCreateWebView(mode: BrowserMode, context: Context): WebView {
@@ -409,7 +414,19 @@ class WebViewManager {
                     }
                     blockAdDomain(url)?.let { return it }
                     if (isYoutubeApi(url)) {
-                        interceptYoutubeApi(request)?.let { return it }
+                        interceptYoutubeApi(request)?.let { resp ->
+                            if (com.example.mytube.util.PlaybackDiagnostics.enabled) {
+                                com.example.mytube.util.PlaybackDiagnostics.record(
+                                    "ytapi replay ${request.method} ${url.substringBefore('?')} -> ${resp.statusCode} ${resp.mimeType}"
+                                )
+                            }
+                            return resp
+                        }
+                        if (com.example.mytube.util.PlaybackDiagnostics.enabled) {
+                            com.example.mytube.util.PlaybackDiagnostics.record(
+                                "ytapi fallback ${request.method} ${url.substringBefore('?')}"
+                            )
+                        }
                     }
                     return shouldIntercept?.invoke(url)
                 }
@@ -873,6 +890,9 @@ class WebViewManager {
             WebResourceResponse(mime, "utf-8", code, "OK", headers, stripped.byteInputStream(Charsets.UTF_8))
         } catch (e: Exception) {
             Log.w(TAG, "Youtube API intercept failed: ${e.message}")
+            if (com.example.mytube.util.PlaybackDiagnostics.enabled) {
+                com.example.mytube.util.PlaybackDiagnostics.record("ytapi error ${e.javaClass.simpleName}: ${e.message}")
+            }
             null
         }
     }

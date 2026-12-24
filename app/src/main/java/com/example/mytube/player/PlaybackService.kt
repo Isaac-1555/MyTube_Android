@@ -27,6 +27,7 @@ import com.example.mytube.MainActivity
 import com.example.mytube.MyTubeApplication
 import com.example.mytube.R
 import com.example.mytube.util.Constants
+import com.example.mytube.util.PlaybackDiagnostics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,6 +83,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         if (!pendingPause) return@Runnable
         pendingPause = false
         if (!isPlaying) return@Runnable
+        if (PlaybackDiagnostics.enabled) PlaybackDiagnostics.record("svc pause confirmed")
         isPlaying = false
         updatePlaybackState(false)
         startWithNotification()
@@ -146,6 +148,11 @@ class PlaybackService : MediaBrowserServiceCompat() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (PlaybackDiagnostics.enabled) {
+            PlaybackDiagnostics.record(
+                "svc action=${intent?.action} playing=$isPlaying startId=$startId"
+            )
+        }
         when (intent?.action) {
             ACTION_START -> {
                 isPlaying = true
@@ -230,6 +237,12 @@ class PlaybackService : MediaBrowserServiceCompat() {
                     isPlaying = false
                 }
                 currentTitle = intent.getStringExtra("title") ?: "MyTube"
+                if (PlaybackDiagnostics.enabled) {
+                    PlaybackDiagnostics.record(
+                        "meta reportedPlaying=$reportedPlaying wasPlaying=$wasPlaying " +
+                            "confirmedPlaying=$isPlaying pendingPause=$pendingPause title=$currentTitle"
+                    )
+                }
                 currentDuration = intent.getLongExtra("duration", 0L)
                 currentPosition = intent.getLongExtra("position", 0L)
                 positionUpdatedAt = SystemClock.elapsedRealtime()
@@ -546,6 +559,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
     }
 
     private fun stop() {
+        if (PlaybackDiagnostics.enabled) PlaybackDiagnostics.record("svc stop")
         stopHeartbeat()
         cancelIdleTimeout()
         cancelBgPauseTimeout()
@@ -558,6 +572,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
     }
 
     override fun onDestroy() {
+        if (PlaybackDiagnostics.enabled) PlaybackDiagnostics.record("svc destroy")
         stopHeartbeat()
         cancelIdleTimeout()
         cancelBgPauseTimeout()
