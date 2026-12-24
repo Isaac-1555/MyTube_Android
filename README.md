@@ -60,6 +60,10 @@
 - **Auto-hide bottom bar** — the bar fades away after 5s of inactivity and returns on touch.
 - **Configurable sources** — if a Movies/Anime mirror rotates or goes down, paste a new home URL in Settings; the tab moves there at once.
 
+## What's New in v2.12.1
+
+- **PiP interaction no longer leaves the loading spinner running.** The PiP pause guard used the browser's multi-second user-activation window to decide whether a pause came from a tap, so YouTube's own pause after play could slip through and restart the play/pause fight. The allowance is now a short trusted-tap window, and a tap-pause is remembered so keepalive does not undo it.
+
 ## What's New in v2.12.0
 
 Tapped links now open in an in-app browser overlay while the video page stays alive underneath.
@@ -154,7 +158,7 @@ Under the hood, rotate-to-fullscreen no longer fakes it: MyTube taps YouTube's o
 
 Grab the latest signed APK from the **[Releases page](https://github.com/Isaac-1555/MyTube_Android/releases/latest)**.
 
-Direct download: **[MyTube-v2.12.0-release.apk](https://github.com/Isaac-1555/MyTube_Android/releases/download/v2.12.0/MyTube-v2.12.0-release.apk)**
+Direct download: **[MyTube-v2.12.1-release.apk](https://github.com/Isaac-1555/MyTube_Android/releases/download/v2.12.1/MyTube-v2.12.1-release.apk)**
 
 ### Install on Android
 
@@ -167,7 +171,7 @@ Direct download: **[MyTube-v2.12.0-release.apk](https://github.com/Isaac-1555/My
 ### Install with ADB
 
 ```bash
-adb install MyTube-v2.12.0-release.apk
+adb install MyTube-v2.12.1-release.apk
 ```
 
 ### Requirements
@@ -178,7 +182,7 @@ adb install MyTube-v2.12.0-release.apk
 ### Verify the download (optional)
 
 ```bash
-apksigner verify --print-certs MyTube-v2.12.0-release.apk
+apksigner verify --print-certs MyTube-v2.12.1-release.apk
 ```
 
 The release is signed with APK Signature Scheme v2. Certificate SHA-256:
@@ -268,6 +272,11 @@ Then build:
 `keystore.properties`, `*.jks` and `*.keystore` are git-ignored — never commit your signing keys.
 
 ## Changelog
+
+### v2.12.1 — 2026-12-24
+
+- Fix: interacting with the video in PiP left YouTube's loading animation spinning. The pause guard now only lets a pause through inside a short trusted-tap window instead of the whole transient user-activation window, so YouTube's self-pause after play stays refused and the play/pause fight does not restart
+- Fix: a tap-pause in PiP is remembered as user-paused and cleared when the user plays again, so keepalive does not undo the watcher's pause
 
 ### v2.12.0 — 2026-12-23
 
